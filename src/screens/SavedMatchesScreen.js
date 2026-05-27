@@ -2,10 +2,11 @@
 import React, { useContext, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, FlatList, ActivityIndicator } from 'react-native';
 import { collection, onSnapshot, doc, deleteDoc } from 'firebase/firestore';
-import { db } from '../config/firebaseConfig';
+import { db, isFirebaseMocked } from '../config/firebaseConfig';
 import { AuthContext } from '../context/AuthContext';
 import { theme } from '../styles/theme';
 import MatchCard from '../components/MatchCard';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export default function SavedMatchesScreen({ navigation }) {
   const { user } = useContext(AuthContext);
@@ -15,28 +16,67 @@ export default function SavedMatchesScreen({ navigation }) {
   useEffect(() => {
     if (!user) return;
     
-    // Listen to real-time updates of the user's saved matches
-    const unsubscribe = onSnapshot(collection(db, `saved_matches/${user.uid}/matches`), (snapshot) => {
-      const matches = [];
-      snapshot.forEach(doc => {
-        matches.push(doc.data());
+    let unsubscribe = () => {};
+
+    if (isFirebaseMocked) {
+      const fetchMockSavedMatches = async () => {
+        try {
+          const storageKey = `mock_saved_matches_${user.uid}`;
+          const currentSavedStr = await AsyncStorage.getItem(storageKey);
+          if (currentSavedStr) {
+            setSavedMatches(JSON.parse(currentSavedStr));
+          } else {
+            setSavedMatches([]);
+          }
+        } catch (e) {
+          console.warn("Error reading mock saved matches: ", e);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      fetchMockSavedMatches();
+      const interval = setInterval(fetchMockSavedMatches, 1000);
+      return () => clearInterval(interval);
+
+    } else {
+      unsubscribe = onSnapshot(collection(db, `saved_matches/${user.uid}/matches`), (snapshot) => {
+        const matches = [];
+        snapshot.forEach(doc => {
+          const data = doc.data();
+          if (data && data.id) {
+            matches.push(data);
+          }
+        });
+        setSavedMatches(matches);
+        setLoading(false);
+      }, (error) => {
+        console.warn("Error fetching saved matches from Firestore: ", error);
+        setLoading(false);
       });
-      // Sort by date/time locally if needed, but returning as-is for now
-      setSavedMatches(matches);
-      setLoading(false);
-    }, (error) => {
-      console.warn("Error fetching saved matches: ", error);
-      setLoading(false);
-    });
+    }
 
     return unsubscribe;
   }, [user]);
 
   const handleUnsaveMatch = async (match) => {
-    if (!user) return;
+    if (!user || !match || !match.id) return;
+    const matchIdStr = match.id.toString();
+
     try {
-      const matchRef = doc(db, `saved_matches/${user.uid}/matches`, match.id.toString());
-      await deleteDoc(matchRef);
+      if (isFirebaseMocked) {
+        const storageKey = `mock_saved_matches_${user.uid}`;
+        const currentSavedStr = await AsyncStorage.getItem(storageKey);
+        if (currentSavedStr) {
+          const currentSaved = JSON.parse(currentSavedStr);
+          const updatedSaved = currentSaved.filter(m => m.id && m.id.toString() !== matchIdStr);
+          await AsyncStorage.setItem(storageKey, JSON.stringify(updatedSaved));
+          setSavedMatches(updatedSaved);
+        }
+      } else {
+        const matchRef = doc(db, `saved_matches/${user.uid}/matches`, matchIdStr);
+        await deleteDoc(matchRef);
+      }
     } catch (e) {
       console.warn("Failed to remove saved match: ", e.message);
     }
@@ -54,13 +94,13 @@ export default function SavedMatchesScreen({ navigation }) {
     <View style={styles.container}>
       <FlatList
         data={savedMatches}
-        keyExtractor={item => item.id.toString()}
+        keyExtractor={item => (item.id ? item.id.toString() : Math.random().toString())}
         contentContainerStyle={styles.listContainer}
         renderItem={({ item }) => (
           <MatchCard
             match={item}
-            isSaved={true} // Naturally true because it's in the saved list
-            onPress={(match) => navigation.navigate('DashboardStack', { screen: 'MatchDetails', params: { match } })}
+            isSaved={true}
+            onPress={(clickedMatch) => navigation.navigate('Home', { screen: 'MatchDetails', params: { match: clickedMatch } })}
             onSave={handleUnsaveMatch} 
           />
         )}

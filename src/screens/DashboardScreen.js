@@ -2,11 +2,13 @@
 import React, { useState, useEffect, useContext } from 'react';
 import { View, Text, StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, RefreshControl } from 'react-native';
 import { theme } from '../styles/theme';
-import { fetchLiveMatches } from '../services/liveSportsAPI';
+import { fetchLiveMatches as fetchRealMatches } from '../services/liveSportsAPI';
+import { fetchLiveMatches as fetchMockMatches } from '../services/mockSportsAPI';
 import MatchCard from '../components/MatchCard';
 import { AuthContext } from '../context/AuthContext';
-import { db } from '../config/firebaseConfig';
+import { db, isFirebaseMocked } from '../config/firebaseConfig';
 import { doc, setDoc, deleteDoc, collection, onSnapshot } from 'firebase/firestore';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export default function DashboardScreen({ navigation }) {
   const [selectedSport, setSelectedSport] = useState('All');
@@ -21,26 +23,81 @@ export default function DashboardScreen({ navigation }) {
   // Listen to user's saved matches in real-time
   useEffect(() => {
     if (!user) return;
-    const unsubscribe = onSnapshot(collection(db, `saved_matches/${user.uid}/matches`), (snapshot) => {
-      const ids = new Set();
-      snapshot.forEach(doc => ids.add(doc.id));
-      setSavedMatchIds(ids);
-    }, (error) => {
-      console.warn("Could not load saved matches subscription: ", error.message);
-    });
+    
+    let unsubscribe = () => {};
+
+    if (isFirebaseMocked) {
+      const fetchMockSavedIds = async () => {
+        try {
+          const storageKey = `mock_saved_matches_${user.uid}`;
+          const currentSavedStr = await AsyncStorage.getItem(storageKey);
+          if (currentSavedStr) {
+            const currentSaved = JSON.parse(currentSavedStr);
+            const ids = new Set(currentSaved.map(m => m.id.toString()));
+            setSavedMatchIds(ids);
+          } else {
+            setSavedMatchIds(new Set());
+          }
+        } catch (e) {
+          console.warn("Could not load mock saved matches: ", e.message);
+        }
+      };
+
+      fetchMockSavedIds();
+      const interval = setInterval(fetchMockSavedIds, 1000);
+      return () => clearInterval(interval);
+
+    } else {
+      unsubscribe = onSnapshot(collection(db, `saved_matches/${user.uid}/matches`), (snapshot) => {
+        const ids = new Set();
+        snapshot.forEach(doc => ids.add(doc.id.toString()));
+        setSavedMatchIds(ids);
+      }, (error) => {
+        console.warn("Could not load saved matches subscription: ", error.message);
+      });
+    }
+
     return unsubscribe;
   }, [user]);
 
   const handleSaveMatch = async (match) => {
     if (!user) return;
     const matchIdStr = match.id.toString();
-    const matchRef = doc(db, `saved_matches/${user.uid}/matches`, matchIdStr);
     
+    const normalizedMatch = {
+      id: matchIdStr,
+      sport: match.sport || 'Unknown',
+      league: match.league || '',
+      status: match.status || 'UPCOMING',
+      time: match.time || '',
+      location: match.location || '',
+      title: match.title || '',
+      team1: match.team1 ? { name: match.team1.name, logo: match.team1.logo, score: match.team1.score } : null,
+      team2: match.team2 ? { name: match.team2.name, logo: match.team2.logo, score: match.team2.score } : null,
+    };
+
     try {
-      if (savedMatchIds.has(matchIdStr)) {
-        await deleteDoc(matchRef);
+      if (isFirebaseMocked) {
+        const storageKey = `mock_saved_matches_${user.uid}`;
+        const currentSavedStr = await AsyncStorage.getItem(storageKey);
+        let currentSaved = currentSavedStr ? JSON.parse(currentSavedStr) : [];
+
+        if (savedMatchIds.has(matchIdStr)) {
+          currentSaved = currentSaved.filter(m => m.id.toString() !== matchIdStr);
+        } else {
+          currentSaved.push(normalizedMatch);
+        }
+        
+        await AsyncStorage.setItem(storageKey, JSON.stringify(currentSaved));
+        setSavedMatchIds(new Set(currentSaved.map(m => m.id.toString())));
+
       } else {
-        await setDoc(matchRef, match);
+        const matchRef = doc(db, `saved_matches/${user.uid}/matches`, matchIdStr);
+        if (savedMatchIds.has(matchIdStr)) {
+          await deleteDoc(matchRef);
+        } else {
+          await setDoc(matchRef, normalizedMatch);
+        }
       }
     } catch (e) {
       console.warn("Failed to save/unsave match: ", e.message);
@@ -51,10 +108,11 @@ export default function DashboardScreen({ navigation }) {
     if (!isRefreshing) setLoading(true);
     setErrorMsg(null);
     try {
-      const data = await fetchLiveMatches();
+      // FIX: Dynamically request from correct layer based on global application mode status
+      const data = isFirebaseMocked ? await fetchMockMatches() : await fetchRealMatches();
       setMatches(data);
     } catch (e) {
-      if (e.message.includes('Missing API Key')) {
+      if (e.message && e.message.includes('Missing API Key')) {
         setErrorMsg('Please enter your Live API Key directly in src/services/liveSportsAPI.js to fetch real matches.');
       } else {
         setErrorMsg('Failed to fetch live matches. Rate limit or network error.');
@@ -70,11 +128,10 @@ export default function DashboardScreen({ navigation }) {
     loadMatches();
   }, []);
 
-  // Periodic polling for live scores
   useEffect(() => {
     const intervalId = setInterval(() => {
       loadMatches(true);
-    }, 120000); // 120 seconds polling to respect strict rate limits
+    }, isFirebaseMocked ? 5000 : 120000); // Poll faster for mock testing, slower for production limits
     return () => clearInterval(intervalId);
   }, []);
 
@@ -83,9 +140,7 @@ export default function DashboardScreen({ navigation }) {
     loadMatches(true);
   };
 
-  // Dynamically generate tabs based strictly on the data fetched to strictly prevent empty tabs!
   const availableSports = ['All', ...Array.from(new Set(matches.map(m => m.sport)))].filter(Boolean);
-  
   const displayedMatches = selectedSport === 'All' ? matches : matches.filter(m => m.sport === selectedSport);
 
   const renderSportSelector = () => (
@@ -140,7 +195,7 @@ export default function DashboardScreen({ navigation }) {
             <MatchCard
               match={item}
               isSaved={savedMatchIds.has(item.id.toString())}
-              onPress={(match) => navigation.navigate('MatchDetails', { match })}
+              onPress={(m) => navigation.navigate('MatchDetails', { match: m })}
               onSave={handleSaveMatch}
             />
           )}
@@ -167,9 +222,7 @@ const styles = StyleSheet.create({
     marginRight: theme.spacing.sm,
     borderBottomWidth: 3,
   },
-  sportBadgeSelected: {
-    
-  },
+  sportBadgeSelected: {},
   sportText: {
     fontSize: theme.typography.sizes.sm,
     color: theme.colors.textMuted,

@@ -9,8 +9,7 @@ export default function MatchCard({ match, onPress, onSave, isSaved }) {
 
   const sportColor = theme.colors.sportColors[match.sport] || theme.colors.primary;
 
-  const handleSave = async (e) => {
-    // Prevent propagating to card level click
+  const handleSave = async () => {
     setSaving(true);
     if (onSave) {
       await onSave(match);
@@ -18,13 +17,16 @@ export default function MatchCard({ match, onPress, onSave, isSaved }) {
     setSaving(false);
   };
 
-  const renderTeam = (team) => (
-    <View style={styles.teamContainer}>
-      <Image source={{ uri: team.logo }} style={styles.teamLogo} />
-      <Text style={styles.teamName} numberOfLines={1}>{team.name}</Text>
-      <Text style={[styles.score, match.status === 'LIVE' && { color: sportColor }]}>{team.score ?? '-'}</Text>
-    </View>
-  );
+  const renderTeam = (team) => {
+    if (!team) return null;
+    return (
+      <View style={styles.teamContainer}>
+        <Image source={{ uri: team.logo || 'https://ui-avatars.com/api/?name=T' }} style={styles.teamLogo} />
+        <Text style={styles.teamName} numberOfLines={1}>{team.name || 'Team'}</Text>
+        <Text style={[styles.score, match.status === 'LIVE' && { color: sportColor }]}>{team.score ?? '-'}</Text>
+      </View>
+    );
+  };
 
   return (
     <TouchableOpacity 
@@ -36,7 +38,7 @@ export default function MatchCard({ match, onPress, onSave, isSaved }) {
       <View style={styles.header}>
         <View style={styles.headerLeft}>
           <View style={[styles.sportDot, { backgroundColor: sportColor }]} />
-          <Text style={styles.leagueText}>{match.league}</Text>
+          <Text style={styles.leagueText}>{match.league || match.sport}</Text>
         </View>
         <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
           {saving ? (
@@ -47,8 +49,8 @@ export default function MatchCard({ match, onPress, onSave, isSaved }) {
         </TouchableOpacity>
       </View>
 
-      {/* Body */}
-      {match.team1 && match.team2 ? (
+      {/* Body Layout Switch */}
+      {match.team1 || match.team2 ? (
         <View style={styles.matchBody}>
           {renderTeam(match.team1)}
           
@@ -58,7 +60,7 @@ export default function MatchCard({ match, onPress, onSave, isSaved }) {
                 <View style={[styles.liveDot, { backgroundColor: sportColor }]} />
               )}
               <Text style={[styles.statusText, match.status === 'LIVE' ? { color: sportColor } : {}]}>
-                {match.status}
+                {match.status || 'UPCOMING'}
               </Text>
             </View>
             <Text style={styles.timeText}>{match.time}</Text>
@@ -68,7 +70,7 @@ export default function MatchCard({ match, onPress, onSave, isSaved }) {
         </View>
       ) : (
         <View style={styles.eventBody}>
-          <Text style={styles.eventTitle}>{match.title}</Text>
+          <Text style={styles.eventTitle}>{match.title || 'Special Event'}</Text>
           <Text style={styles.eventTime}>{match.time}</Text>
         </View>
       )}
@@ -76,7 +78,7 @@ export default function MatchCard({ match, onPress, onSave, isSaved }) {
       {/* Footer */}
       <View style={styles.footer}>
         <Ionicons name="location-outline" size={14} color={theme.colors.textMuted} />
-        <Text style={styles.locationText}>{match.location}</Text>
+        <Text style={styles.locationText}>{match.location || 'TBD'}</Text>
       </View>
 
     </TouchableOpacity>
